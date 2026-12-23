@@ -37,12 +37,20 @@ it('packed and exact-Git installs expose npm bins, offline skill and default RPC
       const offline = { ...env, HOME: '/proc/unwritable', PI_CTL_DIR: '', PI_CTL_RUNTIME_DIR: '', PI_CTL_PI_CLI: '', PI_CTL_MAX_EVENT_LOG_BYTES: 'bad' };
       assert.match(command(bin, ['--skill'], consumer, offline), /# Delegating with pi-ctl/);
       assert.match(command(bin, ['--help'], consumer, offline), /--skill/);
-      // Replace only the external RPC executable in this disposable consumer.
-      // Real dependency exports and real RpcClient remain in use, with no PI_CTL_PI_CLI override.
-      const entry = command(process.execPath, ['--input-type=module', '-e', 'console.log(import.meta.resolve("@earendil-works/pi-coding-agent/rpc-entry"))'], consumer, env).trim();
+      // Standalone host installation: never replace the consumer's client dependency.
+      const host = path.join(tmp, `host-${index}`, 'node_modules');
+      const pkg = path.join(host, '@earendil-works/pi-coding-agent');
+      fs.mkdirSync(pkg, { recursive: true });
+      fs.mkdirSync(path.join(host, '.bin'));
+      fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({
+        name: '@earendil-works/pi-coding-agent', type: 'module', bin: { pi: 'cli.js' },
+        exports: { '.': { import: './cli.js' }, './rpc-entry': { import: './worker.js' } },
+      }));
+      fs.writeFileSync(path.join(pkg, 'cli.js'), '', { mode: 0o755 });
+      fs.symlinkSync(path.join(pkg, 'cli.js'), path.join(host, '.bin/pi'));
       const fake = fs.readFileSync(new URL('./fixtures/fake-pi-rpc.ts', import.meta.url), 'utf8');
-      fs.writeFileSync(fileURLToPath(entry), ts.transpileModule(fake, { compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.ESNext } }).outputText);
-      const operational: NodeJS.ProcessEnv = { ...env, HOME: path.join(consumer, 'home'), XDG_CACHE_HOME: path.join(consumer, 'cache'), XDG_RUNTIME_DIR: path.join(tmp, `rt-${index}`) };
+      fs.writeFileSync(path.join(pkg, 'worker.js'), ts.transpileModule(fake, { compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.ESNext } }).outputText);
+      const operational: NodeJS.ProcessEnv = { ...env, PATH: `${host}/.bin:${env.PATH}`, HOME: path.join(consumer, 'home'), XDG_CACHE_HOME: path.join(consumer, 'cache'), XDG_RUNTIME_DIR: path.join(tmp, `rt-${index}`) };
       for (const key of Object.keys(operational)) if (key.startsWith('PI_CTL_')) delete operational[key];
       const id = command(bin, ['start', '--cwd', consumer, 'installed workflow'], consumer, operational).trim();
       const job = JSON.parse(command(bin, ['wait', id, '--json'], consumer, operational));

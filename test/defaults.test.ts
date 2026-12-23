@@ -39,6 +39,47 @@ it('rejects blank explicit CLI overrides rather than silently using cwd/model/in
     }
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
+it('requires a compatible host Pi even when the client dependency is installed', t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-host-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  fs.symlinkSync(process.execPath, path.join(home, 'node'));
+  for (const incompatible of [false, true]) {
+    if (incompatible) fs.writeFileSync(path.join(home, 'pi'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const r = run(['start', '--cwd', home, '/offline'], { HOME: home, PATH: home });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, /host Pi.*PI_CTL_PI_CLI/i);
+  }
+});
+
+it('host Pi discovers extensions by default and restricts them on both start and send', t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-filter-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const dir = path.join(home, '.pi/agent/extensions');
+  fs.mkdirSync(dir, { recursive: true });
+  const probe = path.join(dir, 'show commands.ts');
+  fs.writeFileSync(probe, `export default pi => pi.registerCommand('show', {
+    handler: async (args, ctx) => ctx.ui.notify('commands:' + pi.getCommands().map(c => c.name).sort().join(','), 'info')
+  })`);
+  fs.writeFileSync(path.join(dir, 'other.ts'), `export default pi => pi.registerCommand('other', {handler: async () => {}})`);
+  const env: NodeJS.ProcessEnv = { HOME: home, PATH: `${path.dirname(process.execPath)}:${path.resolve('node_modules/.bin')}`, PI_SKIP_VERSION_CHECK: '1' };
+  const call = (...args: string[]) => {
+    const r = run(args, env);
+    assert.equal(r.status, 0, r.stderr + r.stdout);
+    return r.stdout.trim();
+  };
+  const commands = (id: string) => {
+    call('wait', id);
+    const events = call('logs', id, '--raw').split('\n').map(line => JSON.parse(line));
+    return events.filter(e => e.message?.startsWith?.('commands:')).map(e => e.message);
+  };
+  assert.match(commands(call('start', '--cwd', home, '/show'))[0], /other/);
+  env.PI_CTL_EXTENSIONS = JSON.stringify([probe, 'builtin:mcp']);
+  const id = call('start', '--cwd', home, '/show');
+  assert.deepEqual(commands(id), ['commands:mcp,show']);
+  call('send', id, '/show');
+  assert.deepEqual(commands(id), ['commands:mcp,show', 'commands:mcp,show']);
+});
+
 it('generic default job paths ignore application-specific homes and respect XDG then HOME', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-default-'));
   try {
