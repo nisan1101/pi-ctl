@@ -100,18 +100,14 @@ async function main(): Promise<void> {
 
   let client: RpcClient | null = null, proc: ChildProcess | null = null;
   let lastStop: string | null = null, lastErr: string | null = null;
-  let abortRequested = false, stopping = false, socketOwned = false;
-  let finishPromise: Promise<void> | null = null, flushPayload: Record<string, unknown> | null = null;
+  let prompt: "unsubmitted" | "pending" | "rejected" | "accepted" = "unsubmitted";
+  let abortRequested = false, finishing = false, socketOwned = false;
+  let flushPayload: Record<string, unknown> | null = null;
   const activeSockets = new Set<net.Socket>(), waiters = new Set<net.Socket>(), abortReplies = new Set<net.Socket>();
 
   const persist = () => { job.updatedAt = new Date().toISOString(); writeJobStateAtomic(init.jobsDir, job); };
   const isAlive = () => Boolean(proc && proc.exitCode === null && proc.signalCode === null);
-  const safeStopRpc = async () => {
-    stopping = true;
-    const c = client, p = proc;
-    client = null; proc = null;
-    if (c && p && p.exitCode === null && p.signalCode === null) await c.stop().catch(() => {});
-  };
+
 
   const refreshMeta = async (withLastText: boolean) => {
     if (!client || !isAlive()) return;
@@ -149,36 +145,49 @@ async function main(): Promise<void> {
     await closed;
   };
 
-  let failurePromise: Promise<void> | null = null;
-  // Never let a failed write escape through RpcClient's event-listener isolation.
-  // The socket can still deliver an in-memory failure when the jobs disk cannot.
-  const failRun = (err: unknown): Promise<void> => (failurePromise ??= (async () => {
-    const message = err instanceof Error ? err.message : String(err);
-    const ts = new Date().toISOString();
-    Object.assign(job, { state: "failed", error: message, workerPid: null, runnerPid: null, settledAt: ts, lastActivityAt: ts, lastActivity: `[error] ${message}` });
-    const diagnostic = (text: string) => { try { fs.writeSync(2, `${ts} Job ${job.id}: ${text}\n`); } catch { /* last-resort diagnostic channel also unavailable */ } };
-    diagnostic(message);
-    try { persist(); } catch (writeErr) { diagnostic(`Cannot persist failure: ${String(writeErr)}`); }
-    try { appendProgressLog(init.jobsDir, job.id, `[error] ${message}`, ts); } catch (logErr) { diagnostic(`Cannot log failure: ${String(logErr)}`); }
-    sendReady({ ok: false, error: message });
-    await flushReplies({ ok: true, job });
-    await safeStopRpc();
-    await cleanupSocket();
-    process.exit(1);
-  })());
+  type Outcome = { state: JobState; error?: string; refresh?: boolean } | { startup: string } | { failure: unknown };
+  const failRun = (failure: unknown) => finish({ failure });
 
-  const finishAndExit = (state: JobState, error: string | null, queryMeta: boolean): Promise<void> =>
-    (finishPromise ??= (async () => {
-      if (queryMeta) await refreshMeta(state === "idle");
-      if (failurePromise) return failurePromise;
-      await safeStopRpc();
-      if (failurePromise) return failurePromise;
-      const ts = new Date().toISOString();
+  async function finish(outcome: Outcome): Promise<void> {
+    if (finishing) return;
+    finishing = true; // Claim completion before stopping Pi can trigger another exit event.
+    if ("state" in outcome && outcome.refresh) await refreshMeta(outcome.state === "idle");
+    if (isAlive()) await client?.stop().catch(() => {});
+
+    const ts = new Date().toISOString();
+    const settle = (state: JobState, error: string | null) => {
       Object.assign(job, { state, error, workerPid: null, runnerPid: null, settledAt: ts, lastActivityAt: ts });
-      persist(); sendReady({ ok: true, job });
-      await flushReplies({ ok: true, job });
-      await cleanupSocket(); process.exit(0);
-    })().catch(failRun));
+    };
+    let problem = "startup" in outcome ? outcome.startup : null;
+    try {
+      if ("failure" in outcome) throw outcome.failure;
+      if ("state" in outcome) settle(outcome.state, outcome.error ?? null);
+      else if (prev && prompt !== "pending") job = { ...prev, workerPid: null, runnerPid: null };
+      else {
+        settle(prompt === "pending" ? "interrupted" : "failed", outcome.startup);
+        job.lastActivity = `[error] ${outcome.startup}`;
+        appendProgressLog(init.jobsDir, job.id, job.lastActivity, ts);
+      }
+      persist();
+    } catch (err) {
+      // Even with a broken job store, attached clients can receive the failure.
+      const reason = err instanceof Error ? err.message : String(err);
+      problem = problem === null ? reason : `${problem}; failure reporting also failed: ${reason}`;
+      settle("failed", problem);
+      job.lastActivity = `[error] ${problem}`;
+      const diagnostic = (text: string) => { try { fs.writeSync(2, `${ts} Job ${job.id}: ${text}\n`); } catch { /* no diagnostic channel */ } };
+      diagnostic(problem);
+      try { persist(); } catch (e) { diagnostic(`Cannot persist failure: ${String(e)}`); }
+      try { appendProgressLog(init.jobsDir, job.id, job.lastActivity, ts); } catch (e) { diagnostic(`Cannot log failure: ${String(e)}`); }
+    }
+
+    const result = { ok: true, job };
+    const ready = problem === null ? result : { ok: false, error: problem };
+    sendReady(ready);
+    await flushReplies("startup" in outcome ? ready : result);
+    await cleanupSocket();
+    process.exit(ready.ok ? 0 : 1);
+  }
 
   async function handleCmd(sock: net.Socket, line: string): Promise<void> {
     let req: { cmd?: string; message?: string };
@@ -187,7 +196,7 @@ async function main(): Promise<void> {
       if (flushPayload) return void (await endJson(sock, flushPayload));
       waiters.add(sock); sock.once("close", () => waiters.delete(sock)); return;
     }
-    if (finishPromise || job.state !== "running" || !client || !isAlive()) {
+    if (finishing || job.state !== "running" || !client || !isAlive()) {
       return void (await endJson(sock, { ok: false, error: notRunningMessage(job.id, String(req.cmd ?? ""), job.state) }));
     }
     if (req.cmd === "steer" || req.cmd === "follow-up") {
@@ -197,6 +206,7 @@ async function main(): Promise<void> {
       try { disposition = req.cmd === "steer" ? await client.steer(msg) : await client.followUp(msg); }
       catch (err) { await endJson(sock, { ok: false, error: err instanceof Error ? err.message : String(err) }); return; }
       try {
+        if (finishing) return void (await endJson(sock, { ok: true, disposition, job }));
         const ts = new Date().toISOString(), act = `[${req.cmd}] ${compactText(msg, 120)}`;
         appendProgressLog(init.jobsDir, job.id, act, ts);
         Object.assign(job, { lastActivityAt: ts, lastActivity: act }); persist();
@@ -220,11 +230,11 @@ async function main(): Promise<void> {
           if (!res.success) throw new Error(res.error ?? "Pi rejected abort");
         } else await client.abort();
       } catch (err) {
-        if (!finishPromise) abortRequested = false;
+        if (!finishing) abortRequested = false;
         abortReplies.delete(sock);
         return void (await endJson(sock, { ok: false, error: err instanceof Error ? err.message : String(err) }));
       }
-      setTimeout(() => { if (!finishPromise) void finishAndExit("aborted", null, false); }, 1500).unref();
+      setTimeout(() => void finish({ state: "aborted" }), 1500).unref();
       return;
     }
     await endJson(sock, { ok: false, error: `Unknown command: ${String(req.cmd)}` });
@@ -237,16 +247,15 @@ async function main(): Promise<void> {
     await new Promise<void>((res, rej) => { server.once("error", rej); server.listen(sockPath, () => { socketOwned = true; fs.chmodSync(sockPath, 0o600); res(); }); });
   } finally { releaseBindLock(); }
 
-  let awaitingAck = false;
-  let promptAccepted = false, rejectStartup: ((err: Error) => void) | null = null;
+  let rejectStartup: ((err: Error) => void) | null = null;
   const startupAbort = new Promise<never>((_, rej) => { rejectStartup = rej; });
   startupAbort.catch(() => {});
   const raceStartup = <T>(p: Promise<T>): Promise<T> => Promise.race([p, startupAbort]);
   for (const sig of ["SIGTERM", "SIGINT"] as const) {
     process.on(sig, () => {
       const errMsg = `Runner terminated by ${sig}`;
-      if (!promptAccepted) rejectStartup?.(new Error(errMsg));
-      else void finishAndExit("interrupted", errMsg, false);
+      if (prompt !== "accepted") rejectStartup?.(new Error(errMsg));
+      else void finish({ state: "interrupted", error: errMsg });
     });
   }
 
@@ -260,17 +269,17 @@ async function main(): Promise<void> {
     job.workerPid = proc.pid ?? null;
 
     proc.once("exit", (code, signal) => {
-      if (stopping || finishPromise) return;
+      if (finishing) return;
       const tail = client?.getStderr().trim().slice(-400), bySignal = code === null && signal !== null;
       const errMsg = `${bySignal ? `Pi worker terminated by signal ${signal}` : `Pi worker exited unexpectedly (code=${code}, signal=${signal})`}${tail ? ` (${tail})` : ""}`;
-      if (!promptAccepted) { rejectStartup?.(new Error(errMsg)); return; }
+      if (prompt !== "accepted") { rejectStartup?.(new Error(errMsg)); return; }
       try { appendProgressLog(init.jobsDir, job.id, `[worker:exit] ${errMsg}`); }
       catch (err) { void failRun(err); return; }
-      void finishAndExit(bySignal ? "interrupted" : "failed", errMsg, false);
+      void finish({ state: bySignal ? "interrupted" : "failed", error: errMsg });
     });
 
     client.onEvent((raw) => {
-      if (failurePromise) return;
+      if (finishing) return;
       try {
       const ev = raw as unknown as Record<string, unknown>, ts = new Date().toISOString();
       appendEventLog(init.jobsDir, job.id, ev);
@@ -297,12 +306,13 @@ async function main(): Promise<void> {
       else if (type === "tool_execution_end") { const st = (job.stats ??= emptyStats()); st.toolCalls++; st.toolResults++; persist(); }
       else if (type === "agent_settled") {
         const state: JobState = Boolean(ev.aborted) || abortRequested || lastStop === "aborted" ? "aborted" : lastStop === "error" ? "failed" : "idle";
-        void finishAndExit(state, state === "failed" ? (lastErr ?? "Pi run ended with an error") : null, true);
+        void finish({ state, error: state === "failed" ? (lastErr ?? "Pi run ended with an error") : undefined, refresh: true });
       }
       } catch (err) { void failRun(err); }
     });
 
     await raceStartup(refreshMeta(false));
+    if (finishing) return;
     const ts = new Date().toISOString();
     Object.assign(job, { state: "running", startedAt: job.startedAt ?? ts, lastAssistantText: null, lastActivityAt: ts });
     persist();
@@ -310,40 +320,27 @@ async function main(): Promise<void> {
     // RpcClient.prompt throws for both explicit rejection and transport loss.
     // Keep the response envelope: only a negative reply is safe to roll back.
     const rpc = client as unknown as { send(cmd: RpcCommand): Promise<RpcResponse> };
-    awaitingAck = true;
+    prompt = "pending";
     const reply = await raceStartup(rpc.send({ type: "prompt", message: init.prompt }));
     if (reply.command !== "prompt") throw new Error("Unexpected prompt response");
-    awaitingAck = false;
+    if (finishing) return;
+    prompt = reply.success ? "accepted" : "rejected";
     if (!reply.success) throw new Error(reply.error);
-    const disp = reply.data.disposition;
-    if (failurePromise) return failurePromise;
-    promptAccepted = true;
     const acceptedTs = new Date().toISOString();
     Object.assign(job, { lastActivityAt: acceptedTs, lastActivity: "[prompt] submitted" });
     appendProgressLog(init.jobsDir, job.id, `[prompt] submitted (run #${job.runCount})`, acceptedTs);
     persist();
-    if (disp === "handled") {
+    if (reply.data.disposition === "handled") {
       appendProgressLog(init.jobsDir, job.id, "[prompt] handled immediately (no agent turn)");
       job.lastActivity = "[prompt] handled immediately";
-      await finishAndExit("idle", null, true);
+      return finish({ state: "idle", refresh: true });
     }
     sendReady({ ok: true, job });
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
-    const errMsg = awaitingAck ? `Prompt acceptance uncertain; inspect the session before retrying: ${reason}` : reason;
-    if (promptAccepted) return failRun(err);
-    await safeStopRpc();
-    try {
-    if (!awaitingAck && prev) job = { ...prev, workerPid: null, runnerPid: null };
-    else {
-      const ts = new Date().toISOString();
-      Object.assign(job, { state: awaitingAck ? "interrupted" : "failed", error: errMsg, workerPid: null, runnerPid: null, settledAt: ts, lastActivityAt: ts, lastActivity: `[error] ${errMsg}` });
-      appendProgressLog(init.jobsDir, job.id, `[error] ${errMsg}`, ts);
-    }
-    persist(); sendReady({ ok: false, error: errMsg });
-    await flushReplies({ ok: false, error: errMsg });
-    await cleanupSocket(); process.exit(1);
-    } catch (writeErr) { return failRun(new Error(`${errMsg}; failure reporting also failed: ${String(writeErr)}`)); }
+    if (prompt === "accepted") return failRun(err);
+    const errMsg = prompt === "pending" ? `Prompt acceptance uncertain; inspect the session before retrying: ${reason}` : reason;
+    return finish({ startup: errMsg });
   }
 }
 

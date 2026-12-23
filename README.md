@@ -30,7 +30,7 @@ pi-ctl wait "$id"
 
 Commands: `start`, `send`, `status`, `list`, `wait`, `steer`, `follow-up`, `abort`, `logs`. Each supports `--help`. `start`/`send` support native Pi `--model` and `--thinking`; otherwise Pi's own settings apply. pi-ctl does not configure a provider or supply credentials. Actual work uses Pi's normal resources and permissions in the requested cwd; it is not sandboxed.
 
-Jobs persist the existing `state.json`, `session.jsonl`, `progress.log`, and `events.jsonl` formats. One detached runner/Pi process exists per active turn and exits on full settlement. A successful `start` reports prompt acceptance, not completed work. `send` resumes settled sessions; `steer`/`follow-up` control active ones. Waiters are disposable and cannot kill the job. Dead runners are marked interrupted during inspection. There is no storage migration or automatic deletion.
+Jobs persist the existing `state.json`, `session.jsonl`, `progress.log`, and `events.jsonl` formats. Each active [turn](GLOSSARY.md) has one detached orchestrator and one Pi worker. Both exit on full settlement. A successful `start` reports prompt acceptance, not completed work. `send` resumes settled sessions; `steer`/`follow-up` control active ones. Waiters are disposable and cannot kill the job. Inspection marks jobs with dead orchestrators interrupted. If Pi disappears before acknowledging a prompt, inspect the session before retrying: the work may already have started. There is no storage migration or automatic deletion.
 
 ## Defaults and failure behavior
 

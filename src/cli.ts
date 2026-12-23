@@ -13,7 +13,7 @@ import {
   type JobRecord, type RunnerInit, type ThinkingLevel,
 } from "./store.js";
 
-const RUNNER_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), "runner.js");
+const ORCHESTRATOR_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), "orchestrator.js");
 
 async function readStdin(): Promise<string> {
   const chunks: Buffer[] = [];
@@ -54,7 +54,7 @@ function readJsonLine(stream: Readable, timeoutMs?: number): Promise<LineResult>
   });
 }
 
-async function spawnRunner(init: RunnerInit): Promise<JobRecord> {
+async function spawnOrchestrator(init: RunnerInit): Promise<JobRecord> {
   const fail = (msg: string) => new Error(init.action === "start" ? `Job ${init.jobId} failed to start: ${msg}` : msg);
   let diagnosticFd: number;
   try {
@@ -63,7 +63,7 @@ async function spawnRunner(init: RunnerInit): Promise<JobRecord> {
     diagnosticFd = fs.openSync(path.join(init.runtimeDir, `${init.jobId}.error.log`), "a", 0o600);
   } catch (err) { throw fail(`Cannot prepare runtime diagnostics in ${init.runtimeDir}: ${err instanceof Error ? err.message : String(err)}`); }
   const child = (() => {
-    try { return spawn(process.execPath, [RUNNER_PATH], { detached: true, env: process.env, stdio: ["pipe", "ignore", diagnosticFd, "pipe"] }); }
+    try { return spawn(process.execPath, [ORCHESTRATOR_PATH], { detached: true, env: process.env, stdio: ["pipe", "ignore", diagnosticFd, "pipe"] }); }
     finally { fs.closeSync(diagnosticFd); }
   })();
   let spawnErr: Error | null = null;
@@ -163,7 +163,7 @@ program.command("start").description("Start a new detached Pi job")
     if (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) throw new Error(`Working directory does not exist: ${o.cwd}`);
     const prompt = await resolveText(o.promptFile, parts);
     if (!prompt.trim()) throw new Error("Prompt is required (pass as argument, --prompt-file <path>, or via stdin)");
-    const job = await spawnRunner({ action: "start", jobId: generateJobId(jobsDir, o.name), jobsDir, runtimeDir, cwd, prompt, name: o.name, model: o.model, thinking: parseThinking(o.thinking) });
+    const job = await spawnOrchestrator({ action: "start", jobId: generateJobId(jobsDir, o.name), jobsDir, runtimeDir, cwd, prompt, name: o.name, model: o.model, thinking: parseThinking(o.thinking) });
     out(o.json, job, `${job.id}\n`);
   });
 
@@ -176,7 +176,7 @@ program.command("send").description("Resume a settled job with a new prompt")
     if (!fs.existsSync(prev.cwd) || !fs.statSync(prev.cwd).isDirectory()) throw new Error(`Job working directory no longer exists: ${prev.cwd}`);
     const prompt = await resolveText(o.promptFile, parts);
     if (!prompt.trim()) throw new Error("Prompt is required (pass as argument, --prompt-file <path>, or via stdin)");
-    const job = await spawnRunner({ action: "send", jobId, jobsDir, runtimeDir, cwd: prev.cwd, prompt, model: o.model, thinking: parseThinking(o.thinking), prevJob: prev });
+    const job = await spawnOrchestrator({ action: "send", jobId, jobsDir, runtimeDir, cwd: prev.cwd, prompt, model: o.model, thinking: parseThinking(o.thinking), prevJob: prev });
     out(o.json, job, `${job.id}\n`);
   });
 

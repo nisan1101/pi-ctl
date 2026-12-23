@@ -48,7 +48,7 @@ async function waitUntil(fn: () => boolean, timeoutMs = 4000): Promise<void> {
   assert.fail("Condition not met before timeout");
 }
 
-describe("pi-ctl per-job detached runner", () => {
+describe("pi-ctl per-job detached orchestrator", () => {
   let tmpDir: string;
   let jobsDir: string;
   let runtimeDir: string;
@@ -447,10 +447,10 @@ describe("pi-ctl per-job detached runner", () => {
     await new Promise<void>((r) => srv3.close(() => r()));
   });
 
-  it("handles late wait during finishAndExit without deadlocking, closes idle sockets, rejects steer during teardown, aborts wedged Pi fast, and resets lastErr", async () => {
+  it("handles late wait during shutdown without deadlocking, closes idle sockets, rejects steer during teardown, aborts wedged Pi fast, and resets lastErr", async () => {
     const rtDir = resolveRuntimeDir(env, jobsDir);
 
-    // Late wait + idle half-open socket + steer during finishAndExit()
+    // Late wait + idle half-open socket + steer during shutdown
     const jobId = (await runCli(["start", "--cwd", workDir, "[slow:60] [slow-meta:450] teardown test"], env)).stdout.trim();
     const sockPath = getJobSocketPath(rtDir, jobId);
     const status0 = JSON.parse((await runCli(["status", jobId, "--json"], env)).stdout) as Record<string, unknown>;
@@ -459,7 +459,7 @@ describe("pi-ctl per-job detached runner", () => {
     idleSock.on("error", () => {});
     await new Promise<void>((r) => idleSock.once("connect", () => r()));
 
-    // Wait until agent_settled enters finishAndExit() (refreshMeta delayed 450ms)
+    // Wait until agent_settled starts shutdown (refreshMeta delayed 450ms)
     await new Promise((r) => setTimeout(r, 150));
     const [lateWait, lateSteer] = await Promise.all([
       runCli(["wait", jobId, "--timeout", "4"], env),
@@ -467,7 +467,7 @@ describe("pi-ctl per-job detached runner", () => {
     ]);
     assert.equal(lateWait.code, 0, lateWait.stderr);
     assert.match(lateWait.stdout, /state=idle/);
-    assert.equal(lateSteer.code, 1, "steer during finishAndExit must be rejected");
+    assert.equal(lateSteer.code, 1, "steer during shutdown must be rejected");
     await waitUntil(() => !isPidAlive(runnerPid) && !fs.existsSync(sockPath));
     idleSock.destroy();
 
