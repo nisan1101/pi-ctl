@@ -1,7 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
-import { RpcClient } from "@earendil-works/pi-coding-agent";
+import { RpcClient, type RpcCommand, type RpcResponse } from "@earendil-works/pi-coding-agent";
 import {
   BLOCKING_UI_METHODS, appendEventLog, appendProgressLog, compactText, extractAssistantText,
   formatProgressEvent, getJobPaths, getJobSocketPath, isPidAlive, isThinkingLevel,
@@ -237,6 +237,7 @@ async function main(): Promise<void> {
     await new Promise<void>((res, rej) => { server.once("error", rej); server.listen(sockPath, () => { socketOwned = true; fs.chmodSync(sockPath, 0o600); res(); }); });
   } finally { releaseBindLock(); }
 
+  let awaitingAck = false;
   let promptAccepted = false, rejectStartup: ((err: Error) => void) | null = null;
   const startupAbort = new Promise<never>((_, rej) => { rejectStartup = rej; });
   startupAbort.catch(() => {});
@@ -306,7 +307,15 @@ async function main(): Promise<void> {
     Object.assign(job, { state: "running", startedAt: job.startedAt ?? ts, lastAssistantText: null, lastActivityAt: ts });
     persist();
 
-    const disp = await raceStartup(client.prompt(init.prompt));
+    // RpcClient.prompt throws for both explicit rejection and transport loss.
+    // Keep the response envelope: only a negative reply is safe to roll back.
+    const rpc = client as unknown as { send(cmd: RpcCommand): Promise<RpcResponse> };
+    awaitingAck = true;
+    const reply = await raceStartup(rpc.send({ type: "prompt", message: init.prompt }));
+    if (reply.command !== "prompt") throw new Error("Unexpected prompt response");
+    awaitingAck = false;
+    if (!reply.success) throw new Error(reply.error);
+    const disp = reply.data.disposition;
     if (failurePromise) return failurePromise;
     promptAccepted = true;
     const acceptedTs = new Date().toISOString();
@@ -320,14 +329,15 @@ async function main(): Promise<void> {
     }
     sendReady({ ok: true, job });
   } catch (err) {
-    const errMsg = err instanceof Error ? err.message : String(err);
+    const reason = err instanceof Error ? err.message : String(err);
+    const errMsg = awaitingAck ? `Prompt acceptance uncertain; inspect the session before retrying: ${reason}` : reason;
     if (promptAccepted) return failRun(err);
     await safeStopRpc();
     try {
-    if (!promptAccepted && prev) job = { ...prev, workerPid: null, runnerPid: null };
+    if (!awaitingAck && prev) job = { ...prev, workerPid: null, runnerPid: null };
     else {
       const ts = new Date().toISOString();
-      Object.assign(job, { state: "failed", error: errMsg, workerPid: null, runnerPid: null, settledAt: ts, lastActivityAt: ts, lastActivity: `[error] ${errMsg}` });
+      Object.assign(job, { state: awaitingAck ? "interrupted" : "failed", error: errMsg, workerPid: null, runnerPid: null, settledAt: ts, lastActivityAt: ts, lastActivity: `[error] ${errMsg}` });
       appendProgressLog(init.jobsDir, job.id, `[error] ${errMsg}`, ts);
     }
     persist(); sendReady({ ok: false, error: errMsg });

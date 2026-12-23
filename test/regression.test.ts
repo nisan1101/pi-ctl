@@ -506,6 +506,18 @@ describe("pi-ctl per-job detached runner", () => {
     assert.equal(failedStatus.state, "failed");
   });
 
+  it("reports uncertain acceptance instead of restoring idle when Pi exits before acknowledging send", async () => {
+    const id = (await runCli(["start", "--cwd", workDir, "first"], env)).stdout.trim();
+    assert.equal((await runCli(["wait", id], env)).code, 0);
+    const send = await runCli(["send", id, "[exit-before-ack]"], env);
+    assert.equal(send.code, 1);
+    assert.match(send.stderr, /prompt acceptance uncertain/i);
+    const job = JSON.parse((await runCli(["status", id, "--json"], env)).stdout);
+    assert.equal(job.state, "interrupted");
+    assert.match(job.error, /prompt acceptance uncertain/i);
+    assert.equal(job.runCount, 2);
+  });
+
   it("rolls back pre-prompt Pi crash and SIGTERM on send without logging submitted, and serializes concurrent send with bind lock", async () => {
     const jobId = (await runCli(["start", "--cwd", workDir, "turn one"], env)).stdout.trim();
     assert.equal((await runCli(["wait", jobId], env)).code, 0);
@@ -519,7 +531,7 @@ describe("pi-ctl per-job detached runner", () => {
     assert.doesNotMatch((await runCli(["logs", jobId], env)).stdout, /\[prompt\] submitted \(run #2\)/);
 
     // Pre-prompt SIGTERM on runner during send -> exit 1, prior idle state preserved, no run #2 submitted log
-    const sigSendPromise = runCli(["send", jobId, "[delay-prompt:1500] interrupted before prompt"], env);
+    const sigSendPromise = runCli(["send", jobId, "--model", "stall-on-get-state", "interrupted before prompt"], env);
     let runnerPid = 0;
     await waitUntil(() => {
       try {

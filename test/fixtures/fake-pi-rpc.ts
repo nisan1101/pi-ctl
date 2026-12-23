@@ -164,12 +164,14 @@ rl.on("line", (line) => {
   if (type === "prompt") {
     const msg = String(cmd.message ?? "");
     if (msg.includes("[handled]")) return ok({ disposition: "handled" });
+    if (msg.includes("[exit-before-ack]")) process.exit(1);
     if (msg.includes("[reject-prompt]")) return fail("Invalid model or auth rejected prompt");
     const dp = msg.match(/\[delay-prompt:(\d+)\]/);
     if (dp) { setTimeout(() => { ok({ disposition: "started" }); runTurn(msg); }, Number(dp[1])); return; }
     ok({ disposition: "started" });
     runTurn(msg);
   } else if (type === "get_state") {
+    if (cfg.model === "stall-on-get-state") return;
     if (cfg.model === "crash-on-get-state") { process.stderr.write("fake-pi pre-prompt crash\n"); process.exit(1); }
     if (wedgeAbort && isStreaming) return;
     const reply = () => ok({ model: { provider: cfg.provider, id: cfg.model }, thinkingLevel: cfg.thinking, isStreaming, isCompacting: false, sessionFile: cfg.sessionFile ?? undefined, sessionId, messageCount: userMessages + assistantMessages, pendingMessageCount: 0 });
