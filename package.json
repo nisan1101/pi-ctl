@@ -1,0 +1,21 @@
+{
+  "name": "pi-ctl",
+  "version": "1.0.0",
+  "description": "Detached Pi coding jobs and bundled delegation instructions",
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=22.19.0" },
+  "bin": { "pi-ctl": "dist/cli.js" },
+  "files": ["dist", "src", "tsconfig.json", "SKILL.md", "NOTICE.md"],
+  "scripts": {
+    "build": "tsc && chmod +x dist/cli.js",
+    "prepare": "npm run build",
+    "test": "npm run build && node --test --test-timeout=30000 test/defaults.test.ts test/package.test.ts test/regression.test.ts",
+    "test:install": "node --test test/install.test.ts"
+  },
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.10.0",
+    "commander": "15.1.0"
+  },
+  "devDependencies": { "@types/node": "^22.19.0", "typescript": "~5.9.3" }
+}
