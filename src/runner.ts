@@ -9,6 +9,16 @@ import {
   type JobRecord, type JobState, type JobStats, type RunnerInit,
 } from "./store.js";
 
+function extensionArgs(value = process.env.PI_CTL_EXTENSIONS): string[] {
+  if (value === undefined) return [];
+  let sources: unknown;
+  try { sources = JSON.parse(value); } catch { /* Report the setting name below. */ }
+  if (!Array.isArray(sources) || !sources.every(s => typeof s === "string" && s.trim() && !s.startsWith("-") && !s.includes("\0"))) {
+    throw new Error("PI_CTL_EXTENSIONS must be a JSON array of Pi extension sources");
+  }
+  return ["--no-extensions", ...sources.flatMap(s => ["--extension", s])];
+}
+
 let readySent = false;
 function sendReady(payload: Record<string, unknown>): void {
   if (readySent) return;
@@ -241,7 +251,7 @@ async function main(): Promise<void> {
 
   try {
     persist();
-    const args = ["--session", sessionFile, ...(thinkingArg ? ["--thinking", thinkingArg] : [])];
+    const args = ["--session", sessionFile, ...(thinkingArg ? ["--thinking", thinkingArg] : []), ...extensionArgs()];
     client = new RpcClient({ cliPath: resolvePiCliPath(process.env), cwd: job.cwd, model: job.requestedModel ?? undefined, args });
     await raceStartup(client.start());
     proc = (client as unknown as { process: ChildProcess | null }).process ?? null;

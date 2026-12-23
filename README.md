@@ -1,6 +1,6 @@
 # pi-ctl
 
-Standalone detached job orchestration CLI and bundled delegation skill for [Pi](https://github.com/earendil-works/pi). Linux only, Node **>=22.19.0**, pinned to `@earendil-works/pi-coding-agent` **1.10.0** and Commander **15.1.0**. No daemon remains resident after a turn settles.
+Standalone detached job orchestration CLI and bundled delegation skill for [Pi](https://github.com/earendil-works/pi). Linux only, Node **>=22.19.0**, with a separately installed Pi on `PATH`. The RPC **client** is pinned to `@earendil-works/pi-coding-agent` **1.10.0**; the worker comes from host Pi, not a private fallback. No daemon remains resident after a turn settles.
 
 ## Install from Git
 
@@ -39,7 +39,8 @@ Jobs persist the existing `state.json`, `session.jsonl`, `progress.log`, and `ev
 | `PI_CTL_DIR` | `$XDG_CACHE_HOME/pi-ctl`, otherwise `~/.cache/pi-ctl` |
 | `PI_CTL_RUNTIME_DIR` | `$XDG_RUNTIME_DIR`, otherwise OS temp; a per-store hashed subdirectory is appended |
 | `PI_CTL_MAX_EVENT_LOG_BYTES` | `10485760` (10 MiB) per job; `0` explicitly unlimited |
-| `PI_CTL_PI_CLI` | Automatically resolved RPC entry of the pinned Pi dependency (advanced/testing override only) |
+| `PI_CTL_PI_CLI` | RPC entry exported by the first Pi on `PATH` (npm link or pnpm `.bin` launcher). For other shims, set this to the host installation’s JavaScript RPC entry file, not the shell script. |
+| `PI_CTL_EXTENSIONS` | Unset: native Pi discovery. JSON array: disable discovery and load only those Pi extension sources, e.g. `["/absolute/tool.ts","builtin:mcp"]`. `[]` disables all extensions. Set consistently for `start` and `send`; project trust, instructions, skills and prompts still apply. |
 
 No application-specific home variable is consulted. Explicit blank/malformed overrides fail instead of falling back. Runtime directories are 0700 and sockets 0600; keep Unix socket paths short. Only raw event logs are capped, not progress/session/state files. Use identical store/runtime configuration when operating on the same jobs.
 
@@ -53,6 +54,6 @@ npm test
 npm run test:install
 ```
 
-`npm test` builds/typechecks our files (skipping dependency declaration internals) and exercises compiled CLI subprocesses with the **real RpcClient** and an external fake Pi process. It includes inherited settlement, abort, recovery, and concurrent-send races plus focused failure cases. `test:install` packs the package, installs it in a disposable consumer, and verifies an actual commit-pinned local Git dependency and clean production-only `npm ci`; commit current changes first for the Git snapshot. No provider credentials or paid inference are used. No registry publishing/release workflows are provided.
+`npm test` builds/typechecks our files (skipping dependency declaration internals) and exercises compiled CLI subprocesses with the **real RpcClient**, a disposable real Pi extension fixture and an external fake Pi process. It includes inherited settlement, abort, recovery, and concurrent-send races plus focused failure cases. `test:install` packs the package, installs it in a disposable consumer, and verifies an actual commit-pinned local Git dependency and clean production-only `npm ci`; commit current changes first for the Git snapshot. No provider credentials or paid inference are used. No registry publishing/release workflows are provided.
 
 MIT licensed; see [source attribution](NOTICE.md).
