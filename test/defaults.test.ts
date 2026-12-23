@@ -29,6 +29,16 @@ it('rejects explicit blank or malformed overrides instead of silently using defa
     }
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
+it('rejects blank explicit CLI overrides rather than silently using cwd/model/input defaults', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-flags-'));
+  try {
+    for (const flag of ['--cwd', '--model', '--prompt-file']) {
+      const r = run(['start', flag, '', 'task'], { ...cleanEnv(tmp), PI_CTL_PI_CLI: fake });
+      assert.equal(r.status, 1, `${flag}: ${r.stdout} ${r.stderr}`);
+      assert.ok(r.stderr.includes(flag), r.stderr);
+    }
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
 it('generic default job paths ignore application-specific homes and respect XDG then HOME', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-default-'));
   try {

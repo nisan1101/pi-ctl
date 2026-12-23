@@ -145,6 +145,10 @@ const program = new Command().name("pi-ctl").description("Manage detached Pi cod
   .hook("preAction", (_root, command) => {
     if (command === program) return;
     validateEnvironment();
+    const options = command.opts();
+    for (const [key, flag] of [["cwd", "--cwd"], ["model", "--model"], ["promptFile", "--prompt-file"]]) {
+      if (options[key] !== undefined && !String(options[key]).trim()) throw new Error(`${flag} must not be blank`);
+    }
     jobsDir = resolveJobsDir();
     runtimeDir = resolveRuntimeDir(process.env, jobsDir);
   })

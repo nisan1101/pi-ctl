@@ -75,6 +75,8 @@ function runTurn(message: string, continuation = false) {
 
   if (!continuation) emit({ type: "agent_start" });
   emit({ type: "turn_start" });
+  const rawBytes = message.match(/\[raw-bytes:(\d+)\]/);
+  if (rawBytes) emit({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "x".repeat(Number(rawBytes[1])) } });
 
   if (twoStep) {
     toolCalls++; toolResults++; assistantMessages++; inputTokens += 80; outputTokens += 20; cost = Number((cost + 0.0007).toFixed(6));

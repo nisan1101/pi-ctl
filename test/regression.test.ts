@@ -152,6 +152,27 @@ describe("pi-ctl per-job detached runner", () => {
     assert.match((await runCli(["logs", id], capped)).stdout, /tiny cap/);
   });
 
+  it("caps raw logs at the default 10 MiB while zero explicitly preserves oversized events", async () => {
+    for (const unlimited of [false, true]) {
+      const config = { ...env };
+      delete config.PI_CTL_MAX_EVENT_LOG_BYTES;
+      if (unlimited) config.PI_CTL_MAX_EVENT_LOG_BYTES = "0";
+      const start = await runCli(["start", "--cwd", workDir, "[raw-bytes:11534336] large event"], config);
+      assert.equal(start.code, 0, start.stderr);
+      const id = start.stdout.trim();
+      assert.equal((await runCli(["wait", id], config)).code, 0);
+      const raw = await runCli(["logs", id, "--raw"], config);
+      assert.equal(raw.code, 0, raw.stderr);
+      if (unlimited) {
+        assert.ok(Buffer.byteLength(raw.stdout) > 11534336);
+        assert.doesNotMatch(raw.stdout, /pi_ctl_event_log_truncated/);
+      } else {
+        assert.ok(Buffer.byteLength(raw.stdout) <= 10485760);
+        assert.match(raw.stdout, /pi_ctl_event_log_truncated/);
+      }
+    }
+  });
+
   it("starts a job, enforces 0600 socket perms while active, settles via wait, and exits runner+Pi immediately", async () => {
     const startRes = await runCli(
       ["start", "--cwd", workDir, "--name", "smoke", "--model", "bifrost/test-model", "--thinking", "low",

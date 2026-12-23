@@ -50,7 +50,7 @@ No `PI_CTL_*` configuration is required. Optional settings:
 
 - `PI_CTL_DIR`: job store; otherwise `$XDG_CACHE_HOME/pi-ctl`, then `~/.cache/pi-ctl`. No application-specific home detection.
 - `PI_CTL_RUNTIME_DIR`: runtime root; otherwise `$XDG_RUNTIME_DIR`, then OS temporary directory. A per-store hashed subdirectory is appended; directories are private (0700), sockets 0600. Keep socket paths short enough for Linux Unix sockets.
-- `PI_CTL_MAX_EVENT_LOG_BYTES`: non-negative integer bytes, default **10485760** (10 MiB); **0** explicitly unlimited. Only raw event logs are capped, not progress/session/state files. A truncation marker replaces older events when capped.
+- `PI_CTL_MAX_EVENT_LOG_BYTES`: non-negative integer bytes, default **10485760** (10 MiB); **0** explicitly unlimited. Only raw event logs are capped, not progress/session/state files. A truncation marker replaces older events when capped; if the cap is too small for a JSONL marker, raw records are discarded.
 - `PI_CTL_PI_CLI`: advanced/testing override for the RPC entry file. Normally the pinned Pi dependency is discovered automatically, not via PATH.
 
 Explicit empty/malformed overrides are errors, not requests for defaults. Unusable storage, runtime sockets, or Pi startup fail nonzero with diagnostics; correct the named setting/path and retry. Detached persistence or logging failure terminates the run rather than reporting success. `wait` and `status` expose failure where durable storage permits. If the jobs disk is unusable, durable status cannot be promised: check stderr and the runtime directory's `JOB_ID.error.log` fallback. A dead runner is reconciled as interrupted on later inspection. Investigate before resuming; do not silently retry work that may already have side effects.
