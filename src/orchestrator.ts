@@ -330,13 +330,13 @@ async function main(): Promise<void> {
     if (reply.command !== "prompt") throw new Error("Unexpected prompt response");
     if (finishing) return;
     submissionState = reply.success ? "accepted" : "rejected";
-    if (!reply.success) throw new Error(reply.error);
+    if (!reply.success) throw new Error(reply.error || "Pi rejected prompt");
     const acceptedTs = new Date().toISOString();
     Object.assign(job, { lastActivityAt: acceptedTs, lastActivity: "[prompt] submitted" });
     appendProgressLog(init.jobsDir, job.id, `[prompt] submitted (run #${job.runCount})`, acceptedTs);
     persist();
     if (earlySettlement) return finish(earlySettlement);
-    if (reply.data.disposition === "handled") {
+    if (reply.data?.disposition === "handled") {
       appendProgressLog(init.jobsDir, job.id, "[prompt] handled immediately (no agent turn)");
       job.lastActivity = "[prompt] handled immediately";
       return finish({ state: "idle", refresh: true });
