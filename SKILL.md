@@ -23,7 +23,7 @@ pi-ctl send JOB_ID 'Review the test failure and fix it'
 pi-ctl wait JOB_ID --json
 ```
 
-`start` accepts prompt words, `--prompt-file PATH`, or stdin (`-` explicitly). `--cwd` defaults to the caller's cwd; `--name` labels the ID. `start` and `send` accept `--model PATTERN` and `--thinking LEVEL` and support `--json`. Without overrides, Pi selects its normal model/settings. Thinking levels: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; model support varies. A model pattern can include Pi's native `:thinking` suffix. `send` only accepts settled jobs, reuses cwd/session, and preserves prior settings unless overridden. A pre-acceptance failed send rolls back the previous job record.
+`start` accepts prompt words, `--prompt-file PATH`, or stdin (`-` explicitly). `--cwd` defaults to the caller's cwd; `--name` labels the ID. `start` and `send` accept `--model PATTERN` and `--thinking LEVEL` and support `--json`. Without overrides, Pi selects its normal model/settings. Thinking levels: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; model support varies. A model pattern can include Pi's native `:thinking` suffix. `send` only accepts settled jobs, reuses cwd/session, and preserves prior settings unless overridden. A failed `send` restores the previous job record if submission never started or Pi explicitly rejected it. If prompt acceptance is uncertain, inspect the session before retrying: work may already have started.
 
 Starting successfully means the prompt was accepted, not that the work succeeded. Save the job ID immediately. Startup failures include the allocated job ID where allocation has occurred: inspect its status/logs if available. Failed validation before allocation has no job ID.
 
@@ -44,7 +44,7 @@ pi-ctl logs JOB_ID --raw --tail 10
 
 ## Storage, defaults, and failures
 
-Linux only; Node >=22.19; host Pi required on PATH (RPC client pinned to 1.10.0). One detached runner and Pi process exist per active turn; no resident idle daemon. Job state, `session.jsonl`, `progress.log`, and `events.jsonl` persist under the job store. Use the same store/runtime configuration for all commands on a job. Existing formats are preserved; no automatic migration or cleanup.
+Linux only; Node >=22.19; host Pi required on PATH (RPC client pinned to 1.10.0). One detached orchestrator and one Pi worker exist per active turn; no resident idle daemon. Job state, `session.jsonl`, `progress.log`, and `events.jsonl` persist under the job store. Use the same store/runtime configuration for all commands on a job. Existing formats are preserved; no automatic migration or cleanup.
 
 No `PI_CTL_*` configuration is required. Optional settings:
 
@@ -54,4 +54,4 @@ No `PI_CTL_*` configuration is required. Optional settings:
 - `PI_CTL_PI_CLI`: override host Pi discovery for other launchers by specifying the host JavaScript RPC entry file, not a shell shim. No private fallback.
 - `PI_CTL_EXTENSIONS`: unset preserves normal discovery. A JSON array like `["/absolute/tool.ts","builtin:mcp"]` selects only those extension sources; `[]` disables all extensions. Keep the same setting on start and send.
 
-Explicit empty/malformed overrides are errors, not requests for defaults. Unusable storage, runtime sockets, or Pi startup fail nonzero with diagnostics; correct the named setting/path and retry. Detached persistence or logging failure terminates the run rather than reporting success. `wait` and `status` expose failure where durable storage permits. If the jobs disk is unusable, durable status cannot be promised: check stderr and the runtime directory's `JOB_ID.error.log` fallback. A dead runner is reconciled as interrupted on later inspection. Investigate before resuming; do not silently retry work that may already have side effects.
+Explicit empty/malformed overrides are errors, not requests for defaults. Unusable storage, runtime sockets, or Pi startup fail nonzero with diagnostics; correct the named setting/path and retry. Detached persistence or logging failure terminates the run rather than reporting success. `wait` and `status` expose failure where durable storage permits. If the jobs disk is unusable, durable status cannot be promised: check stderr and the runtime directory's `JOB_ID.error.log` fallback. A job with a dead orchestrator is reconciled as interrupted on later inspection. Investigate before resuming; do not silently retry work that may already have side effects.

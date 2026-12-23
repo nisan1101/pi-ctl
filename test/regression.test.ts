@@ -48,7 +48,7 @@ async function waitUntil(fn: () => boolean, timeoutMs = 4000): Promise<void> {
   assert.fail("Condition not met before timeout");
 }
 
-describe("pi-ctl per-job detached runner", () => {
+describe("pi-ctl per-job detached orchestrator", () => {
   let tmpDir: string;
   let jobsDir: string;
   let runtimeDir: string;
@@ -447,10 +447,10 @@ describe("pi-ctl per-job detached runner", () => {
     await new Promise<void>((r) => srv3.close(() => r()));
   });
 
-  it("handles late wait during finishAndExit without deadlocking, closes idle sockets, rejects steer during teardown, aborts wedged Pi fast, and resets lastErr", async () => {
+  it("handles late wait during shutdown without deadlocking, closes idle sockets, rejects steer during teardown, aborts wedged Pi fast, and resets lastErr", async () => {
     const rtDir = resolveRuntimeDir(env, jobsDir);
 
-    // Late wait + idle half-open socket + steer during finishAndExit()
+    // Late wait + idle half-open socket + steer during shutdown
     const jobId = (await runCli(["start", "--cwd", workDir, "[slow:60] [slow-meta:450] teardown test"], env)).stdout.trim();
     const sockPath = getJobSocketPath(rtDir, jobId);
     const status0 = JSON.parse((await runCli(["status", jobId, "--json"], env)).stdout) as Record<string, unknown>;
@@ -459,7 +459,7 @@ describe("pi-ctl per-job detached runner", () => {
     idleSock.on("error", () => {});
     await new Promise<void>((r) => idleSock.once("connect", () => r()));
 
-    // Wait until agent_settled enters finishAndExit() (refreshMeta delayed 450ms)
+    // Wait until agent_settled starts shutdown (refreshMeta delayed 450ms)
     await new Promise((r) => setTimeout(r, 150));
     const [lateWait, lateSteer] = await Promise.all([
       runCli(["wait", jobId, "--timeout", "4"], env),
@@ -467,7 +467,7 @@ describe("pi-ctl per-job detached runner", () => {
     ]);
     assert.equal(lateWait.code, 0, lateWait.stderr);
     assert.match(lateWait.stdout, /state=idle/);
-    assert.equal(lateSteer.code, 1, "steer during finishAndExit must be rejected");
+    assert.equal(lateSteer.code, 1, "steer during shutdown must be rejected");
     await waitUntil(() => !isPidAlive(runnerPid) && !fs.existsSync(sockPath));
     idleSock.destroy();
 
@@ -506,6 +506,26 @@ describe("pi-ctl per-job detached runner", () => {
     assert.equal(failedStatus.state, "failed");
   });
 
+  it("records prompt acceptance even when Pi acknowledges and settles in one write", async () => {
+    const start = await runCli(["start", "--cwd", workDir, "[instant]"], env);
+    assert.equal(start.code, 0, start.stderr);
+    const id = start.stdout.trim();
+    assert.equal((await runCli(["wait", id], env)).code, 0);
+    assert.match((await runCli(["logs", id], env)).stdout, /\[prompt\] submitted \(run #1\)/);
+  });
+
+  it("reports uncertain acceptance instead of restoring idle when Pi exits before acknowledging send", async () => {
+    const id = (await runCli(["start", "--cwd", workDir, "first"], env)).stdout.trim();
+    assert.equal((await runCli(["wait", id], env)).code, 0);
+    const send = await runCli(["send", id, "[exit-before-ack]"], env);
+    assert.equal(send.code, 1);
+    assert.match(send.stderr, /prompt acceptance uncertain/i);
+    const job = JSON.parse((await runCli(["status", id, "--json"], env)).stdout);
+    assert.equal(job.state, "interrupted");
+    assert.match(job.error, /prompt acceptance uncertain/i);
+    assert.equal(job.runCount, 2);
+  });
+
   it("rolls back pre-prompt Pi crash and SIGTERM on send without logging submitted, and serializes concurrent send with bind lock", async () => {
     const jobId = (await runCli(["start", "--cwd", workDir, "turn one"], env)).stdout.trim();
     assert.equal((await runCli(["wait", jobId], env)).code, 0);
@@ -519,7 +539,7 @@ describe("pi-ctl per-job detached runner", () => {
     assert.doesNotMatch((await runCli(["logs", jobId], env)).stdout, /\[prompt\] submitted \(run #2\)/);
 
     // Pre-prompt SIGTERM on runner during send -> exit 1, prior idle state preserved, no run #2 submitted log
-    const sigSendPromise = runCli(["send", jobId, "[delay-prompt:1500] interrupted before prompt"], env);
+    const sigSendPromise = runCli(["send", jobId, "--model", "stall-on-get-state", "interrupted before prompt"], env);
     let runnerPid = 0;
     await waitUntil(() => {
       try {

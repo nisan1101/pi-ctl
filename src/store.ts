@@ -30,7 +30,7 @@ export interface JobRecord {
   error: string | null; stats: JobStats | null; runCount: number;
 }
 
-export interface RunnerInit {
+export interface OrchestratorInit {
   action: "start" | "send"; jobId: string; jobsDir: string; runtimeDir: string;
   cwd: string; prompt: string; name?: string; model?: string; thinking?: ThinkingLevel;
   prevJob?: JobRecord;
@@ -166,7 +166,7 @@ async function reconcileJob(jobsDir: string, runtimeDir: string, job: JobRecord)
   if (!fresh) return job;
   if (isJobSettled(fresh.state) || fresh.runCount !== job.runCount || fresh.runnerPid !== job.runnerPid) return fresh;
   try { fs.unlinkSync(sockPath); } catch { /* ignore */ }
-  const now = new Date().toISOString(), reason = "Runner process is no longer alive; marked interrupted on recovery";
+  const now = new Date().toISOString(), reason = "Orchestrator process is no longer alive; marked interrupted on recovery";
   const updated: JobRecord = { ...fresh, state: "interrupted", workerPid: null, runnerPid: null, settledAt: fresh.settledAt ?? now, updatedAt: now, lastActivityAt: now, lastActivity: "[reconcile] interrupted", error: fresh.error ?? reason };
   writeJobStateAtomic(jobsDir, updated);
   appendProgressLog(jobsDir, fresh.id, `[reconcile] marked interrupted: ${reason}`, now);
