@@ -6,7 +6,7 @@ import {
   BLOCKING_UI_METHODS, appendEventLog, appendProgressLog, compactText, extractAssistantText,
   formatProgressEvent, getJobPaths, getJobSocketPath, isPidAlive, isThinkingLevel,
   notRunningMessage, probeSocket, resolvePiCliPath, writeJobStateAtomic,
-  type JobRecord, type JobState, type JobStats, type RunnerInit,
+  type JobRecord, type JobState, type JobStats, type OrchestratorInit,
 } from "./store.js";
 
 function extensionArgs(value = process.env.PI_CTL_EXTENSIONS): string[] {
@@ -82,7 +82,7 @@ function acquireBindLock(lockPath: string, jobId: string): () => void {
 async function main(): Promise<void> {
   const chunks: Buffer[] = [];
   for await (const c of process.stdin) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
-  const init = JSON.parse(Buffer.concat(chunks).toString("utf8")) as RunnerInit;
+  const init = JSON.parse(Buffer.concat(chunks).toString("utf8")) as OrchestratorInit;
 
   fs.mkdirSync(init.runtimeDir, { recursive: true, mode: 0o700 });
   fs.chmodSync(init.runtimeDir, 0o700);
@@ -100,7 +100,7 @@ async function main(): Promise<void> {
 
   let client: RpcClient | null = null, proc: ChildProcess | null = null;
   let lastStop: string | null = null, lastErr: string | null = null;
-  let prompt: "unsubmitted" | "pending" | "rejected" | "accepted" = "unsubmitted";
+  let submissionState: "unsubmitted" | "pending" | "rejected" | "accepted" = "unsubmitted";
   let abortRequested = false, finishing = false, socketOwned = false;
   let flushPayload: Record<string, unknown> | null = null;
   const activeSockets = new Set<net.Socket>(), waiters = new Set<net.Socket>(), abortReplies = new Set<net.Socket>();
@@ -164,9 +164,9 @@ async function main(): Promise<void> {
     try {
       if ("failure" in outcome) throw outcome.failure;
       if ("state" in outcome) settle(outcome.state, outcome.error ?? null);
-      else if (prev && prompt !== "pending") job = { ...prev, workerPid: null, runnerPid: null };
+      else if (prev && submissionState !== "pending") job = { ...prev, workerPid: null, runnerPid: null };
       else {
-        settle(prompt === "pending" ? "interrupted" : "failed", outcome.startup);
+        settle(submissionState === "pending" ? "interrupted" : "failed", outcome.startup);
         job.lastActivity = `[error] ${outcome.startup}`;
         appendProgressLog(init.jobsDir, job.id, job.lastActivity, ts);
       }
@@ -198,7 +198,7 @@ async function main(): Promise<void> {
       if (flushPayload) return void (await endJson(sock, flushPayload));
       waiters.add(sock); sock.once("close", () => waiters.delete(sock)); return;
     }
-    if (finishing || prompt !== "accepted" || !client || !isAlive()) {
+    if (finishing || submissionState !== "accepted" || !client || !isAlive()) {
       return void (await endJson(sock, { ok: false, error: notRunningMessage(job.id, String(req.cmd ?? ""), job.state) }));
     }
     if (req.cmd === "steer" || req.cmd === "follow-up") {
@@ -255,8 +255,8 @@ async function main(): Promise<void> {
   const raceStartup = <T>(p: Promise<T>): Promise<T> => Promise.race([p, startupAbort]);
   for (const sig of ["SIGTERM", "SIGINT"] as const) {
     process.on(sig, () => {
-      const errMsg = `Runner terminated by ${sig}`;
-      if (prompt !== "accepted") rejectStartup?.(new Error(errMsg));
+      const errMsg = `Orchestrator terminated by ${sig}`;
+      if (submissionState !== "accepted") rejectStartup?.(new Error(errMsg));
       else void finish({ state: "interrupted", error: errMsg });
     });
   }
@@ -274,7 +274,7 @@ async function main(): Promise<void> {
       if (finishing) return;
       const tail = client?.getStderr().trim().slice(-400), bySignal = code === null && signal !== null;
       const errMsg = `${bySignal ? `Pi worker terminated by signal ${signal}` : `Pi worker exited unexpectedly (code=${code}, signal=${signal})`}${tail ? ` (${tail})` : ""}`;
-      if (prompt !== "accepted") { rejectStartup?.(new Error(errMsg)); return; }
+      if (submissionState !== "accepted") { rejectStartup?.(new Error(errMsg)); return; }
       try { appendProgressLog(init.jobsDir, job.id, `[worker:exit] ${errMsg}`); }
       catch (err) { void failRun(err); return; }
       void finish({ state: bySignal ? "interrupted" : "failed", error: errMsg });
@@ -310,8 +310,8 @@ async function main(): Promise<void> {
         const state: JobState = Boolean(ev.aborted) || abortRequested || lastStop === "aborted" ? "aborted" : lastStop === "error" ? "failed" : "idle";
         const outcome = { state, error: state === "failed" ? (lastErr ?? "Pi run ended with an error") : undefined, refresh: true };
         // JSONL dispatch can outrun the promise continuation for the prompt reply.
-        if (prompt === "pending") earlySettlement ??= outcome;
-        else if (prompt === "accepted") void finish(outcome);
+        if (submissionState === "pending") earlySettlement ??= outcome;
+        else if (submissionState === "accepted") void finish(outcome);
       }
       } catch (err) { void failRun(err); }
     });
@@ -325,11 +325,11 @@ async function main(): Promise<void> {
     // RpcClient.prompt throws for both explicit rejection and transport loss.
     // Keep the response envelope: only a negative reply is safe to roll back.
     const rpc = client as unknown as { send(cmd: RpcCommand): Promise<RpcResponse> };
-    prompt = "pending";
+    submissionState = "pending";
     const reply = await raceStartup(rpc.send({ type: "prompt", message: init.prompt }));
     if (reply.command !== "prompt") throw new Error("Unexpected prompt response");
     if (finishing) return;
-    prompt = reply.success ? "accepted" : "rejected";
+    submissionState = reply.success ? "accepted" : "rejected";
     if (!reply.success) throw new Error(reply.error);
     const acceptedTs = new Date().toISOString();
     Object.assign(job, { lastActivityAt: acceptedTs, lastActivity: "[prompt] submitted" });
@@ -344,15 +344,15 @@ async function main(): Promise<void> {
     sendReady({ ok: true, job });
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
-    if (prompt === "accepted") return failRun(err);
-    const errMsg = prompt === "pending" ? `Prompt acceptance uncertain; inspect the session before retrying: ${reason}` : reason;
+    if (submissionState === "accepted") return failRun(err);
+    const errMsg = submissionState === "pending" ? `Prompt acceptance uncertain; inspect the session before retrying: ${reason}` : reason;
     return finish({ startup: errMsg });
   }
 }
 
 main().catch((err) => {
   const error = err instanceof Error ? err.message : String(err);
-  try { fs.writeSync(2, `Runner startup failed: ${error}\n`); } catch { /* diagnostic channel unavailable */ }
+  try { fs.writeSync(2, `Orchestrator startup failed: ${error}\n`); } catch { /* diagnostic channel unavailable */ }
   sendReady({ ok: false, error });
   process.exit(1);
 });

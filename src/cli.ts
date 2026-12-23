@@ -10,7 +10,7 @@ import {
   EXIT_CODES, THINKING_LEVELS, assertValidJobId, compactText, generateJobId,
   getJobSocketPath, isJobSettled, isThinkingLevel, notRunningMessage, readJobLogs,
   reconcileAllJobs, reconcileJobById, resolveJobsDir, resolveRuntimeDir, validateEnvironment,
-  type JobRecord, type RunnerInit, type ThinkingLevel,
+  type JobRecord, type OrchestratorInit, type ThinkingLevel,
 } from "./store.js";
 
 const ORCHESTRATOR_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), "orchestrator.js");
@@ -54,7 +54,7 @@ function readJsonLine(stream: Readable, timeoutMs?: number): Promise<LineResult>
   });
 }
 
-async function spawnOrchestrator(init: RunnerInit): Promise<JobRecord> {
+async function spawnOrchestrator(init: OrchestratorInit): Promise<JobRecord> {
   const fail = (msg: string) => new Error(init.action === "start" ? `Job ${init.jobId} failed to start: ${msg}` : msg);
   let diagnosticFd: number;
   try {
@@ -71,11 +71,11 @@ async function spawnOrchestrator(init: RunnerInit): Promise<JobRecord> {
   child.stdin!.on("error", () => {});
   child.stdin!.end(JSON.stringify(init));
   const res = await readJsonLine(child.stdio[3] as Readable, 35_000);
-  if (res.kind === "timedOut") { try { child.kill("SIGTERM"); } catch { /* ignore */ } child.unref(); throw fail("Timed out waiting for job runner to start"); }
+  if (res.kind === "timedOut") { try { child.kill("SIGTERM"); } catch { /* ignore */ } child.unref(); throw fail("Timed out waiting for job orchestrator to start"); }
   child.unref();
   if (spawnErr) throw fail(String(spawnErr));
-  if (res.kind !== "ok") throw fail("Job runner exited before reporting readiness");
-  if (!res.data.ok || !res.data.job) throw fail(String(res.data.error || "Runner failed to start"));
+  if (res.kind !== "ok") throw fail("Job orchestrator exited before reporting readiness");
+  if (!res.data.ok || !res.data.job) throw fail(String(res.data.error || "Orchestrator failed to start"));
   return res.data.job as JobRecord;
 }
 
