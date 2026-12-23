@@ -145,7 +145,9 @@ async function main(): Promise<void> {
     await closed;
   };
 
-  type Outcome = { state: JobState; error?: string; refresh?: boolean } | { startup: string } | { failure: unknown };
+  type Settlement = { state: JobState; error?: string; refresh?: boolean };
+  type Outcome = Settlement | { startup: string } | { failure: unknown };
+  let earlySettlement: Settlement | undefined;
   const failRun = (failure: unknown) => finish({ failure });
 
   async function finish(outcome: Outcome): Promise<void> {
@@ -196,7 +198,7 @@ async function main(): Promise<void> {
       if (flushPayload) return void (await endJson(sock, flushPayload));
       waiters.add(sock); sock.once("close", () => waiters.delete(sock)); return;
     }
-    if (finishing || job.state !== "running" || !client || !isAlive()) {
+    if (finishing || prompt !== "accepted" || !client || !isAlive()) {
       return void (await endJson(sock, { ok: false, error: notRunningMessage(job.id, String(req.cmd ?? ""), job.state) }));
     }
     if (req.cmd === "steer" || req.cmd === "follow-up") {
@@ -306,7 +308,10 @@ async function main(): Promise<void> {
       else if (type === "tool_execution_end") { const st = (job.stats ??= emptyStats()); st.toolCalls++; st.toolResults++; persist(); }
       else if (type === "agent_settled") {
         const state: JobState = Boolean(ev.aborted) || abortRequested || lastStop === "aborted" ? "aborted" : lastStop === "error" ? "failed" : "idle";
-        void finish({ state, error: state === "failed" ? (lastErr ?? "Pi run ended with an error") : undefined, refresh: true });
+        const outcome = { state, error: state === "failed" ? (lastErr ?? "Pi run ended with an error") : undefined, refresh: true };
+        // JSONL dispatch can outrun the promise continuation for the prompt reply.
+        if (prompt === "pending") earlySettlement ??= outcome;
+        else if (prompt === "accepted") void finish(outcome);
       }
       } catch (err) { void failRun(err); }
     });
@@ -330,6 +335,7 @@ async function main(): Promise<void> {
     Object.assign(job, { lastActivityAt: acceptedTs, lastActivity: "[prompt] submitted" });
     appendProgressLog(init.jobsDir, job.id, `[prompt] submitted (run #${job.runCount})`, acceptedTs);
     persist();
+    if (earlySettlement) return finish(earlySettlement);
     if (reply.data.disposition === "handled") {
       appendProgressLog(init.jobsDir, job.id, "[prompt] handled immediately (no agent turn)");
       job.lastActivity = "[prompt] handled immediately";

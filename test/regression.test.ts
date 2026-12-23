@@ -506,6 +506,14 @@ describe("pi-ctl per-job detached orchestrator", () => {
     assert.equal(failedStatus.state, "failed");
   });
 
+  it("records prompt acceptance even when Pi acknowledges and settles in one write", async () => {
+    const start = await runCli(["start", "--cwd", workDir, "[instant]"], env);
+    assert.equal(start.code, 0, start.stderr);
+    const id = start.stdout.trim();
+    assert.equal((await runCli(["wait", id], env)).code, 0);
+    assert.match((await runCli(["logs", id], env)).stdout, /\[prompt\] submitted \(run #1\)/);
+  });
+
   it("reports uncertain acceptance instead of restoring idle when Pi exits before acknowledging send", async () => {
     const id = (await runCli(["start", "--cwd", workDir, "first"], env)).stdout.trim();
     assert.equal((await runCli(["wait", id], env)).code, 0);

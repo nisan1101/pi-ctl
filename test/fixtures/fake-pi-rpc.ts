@@ -166,8 +166,11 @@ rl.on("line", (line) => {
     if (msg.includes("[handled]")) return ok({ disposition: "handled" });
     if (msg.includes("[exit-before-ack]")) process.exit(1);
     if (msg.includes("[reject-prompt]")) return fail("Invalid model or auth rejected prompt");
-    const dp = msg.match(/\[delay-prompt:(\d+)\]/);
-    if (dp) { setTimeout(() => { ok({ disposition: "started" }); runTurn(msg); }, Number(dp[1])); return; }
+    if (msg.includes("[instant]")) {
+      // Two JSONL records can arrive together before the prompt continuation runs.
+      const ack = { id, type: "response", command: type, success: true, data: { disposition: "started" } };
+      return process.stdout.write(`${JSON.stringify(ack)}\n{"type":"agent_settled","aborted":false}\n`);
+    }
     ok({ disposition: "started" });
     runTurn(msg);
   } else if (type === "get_state") {
