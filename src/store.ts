@@ -3,14 +3,12 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { findPackageJSON } from "node:module";
-import { execFileSync } from "node:child_process";
+import { BLOCKING_UI_METHODS } from "./pi.js";
 
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 export type JobState = "starting" | "running" | "idle" | "failed" | "aborted" | "interrupted";
 export const EXIT_CODES = { OK: 0, ERROR: 1, ABORTED: 2, TIMEOUT: 124 } as const;
-export const BLOCKING_UI_METHODS: ReadonlySet<string> = new Set(["select", "confirm", "input", "editor"]);
 const SETTLED: ReadonlySet<JobState> = new Set(["idle", "failed", "aborted", "interrupted"]);
 const JOB_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/;
 let atomicSeq = 0;
@@ -71,27 +69,6 @@ export const resolveJobsDir = (env: NodeJS.ProcessEnv = process.env): string =>
 
 export const resolveRuntimeDir = (env: NodeJS.ProcessEnv = process.env, jobsDir = resolveJobsDir(env)): string =>
   path.join(path.resolve(env.PI_CTL_RUNTIME_DIR?.trim() || env.XDG_RUNTIME_DIR?.trim() || os.tmpdir()), `pi-ctl-${crypto.createHash("sha256").update(path.resolve(jobsDir)).digest("hex").slice(0, 8)}`);
-
-export function resolvePiCliPath(env: NodeJS.ProcessEnv = process.env): string {
-  if (env.PI_CTL_PI_CLI?.trim()) return path.resolve(env.PI_CTL_PI_CLI.trim());
-  try {
-    const bin = fs.realpathSync(execFileSync("/bin/sh", ["-c", "command -v pi"], { env, encoding: "utf8" }).trim());
-    const pkg = "@earendil-works/pi-coding-agent";
-    const manifest = findPackageJSON(pkg, bin);
-    if (!manifest) throw new Error(`No ${pkg} installation at ${bin}`);
-    const root = path.dirname(manifest);
-    const { exports, bin: bins } = JSON.parse(fs.readFileSync(manifest, "utf8"));
-    // npm links to the CLI; pnpm places a shell launcher beside the package.
-    if (bin !== path.resolve(root, bins.pi) && bin !== path.resolve(root, "../../.bin/pi")) {
-      throw new Error(`Unrecognized launcher ${bin}`);
-    }
-    const entry = exports?.["./rpc-entry"]?.import;
-    if (!entry || !fs.statSync(path.resolve(root, entry)).isFile()) throw new Error(`Missing RPC entry at ${root}`);
-    return path.resolve(root, entry);
-  } catch (error) {
-    throw new Error(`Missing or incompatible host Pi on PATH; install Pi or set PI_CTL_PI_CLI to its RPC entry (${String(error)})`);
-  }
-}
 
 export function assertValidJobId(jobId: string): void {
   if (!JOB_ID_RE.test(jobId) || jobId.includes("..")) throw new Error(`Invalid job ID: ${JSON.stringify(jobId)}`);

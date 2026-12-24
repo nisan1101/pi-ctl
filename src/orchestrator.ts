@@ -1,11 +1,12 @@
 import type { ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
-import { RpcClient, type RpcCommand, type RpcResponse } from "@earendil-works/pi-coding-agent";
+import type { RpcClient } from "@earendil-works/pi-coding-agent";
+import { abortTurn, cancelDialog, createPiClient, submitPrompt, workerProcess } from "./pi.js";
 import {
-  BLOCKING_UI_METHODS, appendEventLog, appendProgressLog, compactText, extractAssistantText,
+  appendEventLog, appendProgressLog, compactText, extractAssistantText,
   formatProgressEvent, getJobPaths, getJobSocketPath, isPidAlive, isThinkingLevel,
-  notRunningMessage, probeSocket, resolvePiCliPath, writeJobStateAtomic,
+  notRunningMessage, probeSocket, writeJobStateAtomic,
   type JobRecord, type JobState, type JobStats, type OrchestratorInit,
 } from "./store.js";
 
@@ -154,7 +155,7 @@ async function main(): Promise<void> {
     if (finishing) return;
     finishing = true; // Claim completion before stopping Pi can trigger another exit event.
     if ("state" in outcome && outcome.refresh) await refreshMeta(outcome.state === "idle");
-    if (isAlive()) await client?.stop().catch(() => {});
+    if (!proc || isAlive()) await client?.stop().catch(() => {});
 
     const ts = new Date().toISOString();
     const settle = (state: JobState, error: string | null) => {
@@ -225,12 +226,7 @@ async function main(): Promise<void> {
       appendProgressLog(init.jobsDir, job.id, "[abort] requested", ts);
       Object.assign(job, { lastActivityAt: ts, lastActivity: "[abort] requested" }); persist();
       try {
-        await client.clearQueue().catch(() => {});
-        const rawSend = (client as unknown as { send?: (c: { type: "abort" }) => Promise<{ success: boolean; error?: string }> }).send;
-        if (typeof rawSend === "function") {
-          const res = await rawSend.call(client, { type: "abort" });
-          if (!res.success) throw new Error(res.error ?? "Pi rejected abort");
-        } else await client.abort();
+        await abortTurn(client);
       } catch (err) {
         if (!finishing) abortRequested = false;
         abortReplies.delete(sock);
@@ -264,10 +260,9 @@ async function main(): Promise<void> {
   try {
     persist();
     const args = ["--session", sessionFile, ...(thinkingArg ? ["--thinking", thinkingArg] : []), ...extensionArgs()];
-    client = new RpcClient({ cliPath: resolvePiCliPath(process.env), cwd: job.cwd, model: job.requestedModel ?? undefined, args });
+    client = await raceStartup(createPiClient({ cwd: job.cwd, model: job.requestedModel ?? undefined, args }));
     await raceStartup(client.start());
-    proc = (client as unknown as { process: ChildProcess | null }).process ?? null;
-    if (!proc) throw new Error("RpcClient did not expose child process handle");
+    proc = workerProcess(client);
     job.workerPid = proc.pid ?? null;
 
     proc.once("exit", (code, signal) => {
@@ -289,8 +284,8 @@ async function main(): Promise<void> {
       if (line) { appendProgressLog(init.jobsDir, job.id, line, ts); Object.assign(job, { lastActivityAt: ts, lastActivity: line }); }
 
       const type = String(ev.type ?? "");
-      if (type === "extension_ui_request" && BLOCKING_UI_METHODS.has(String(ev.method ?? "")) && typeof ev.id === "string") {
-        if (proc?.stdin?.writable && !proc.stdin.destroyed) proc.stdin.write(`${JSON.stringify({ type: "extension_ui_response", id: ev.id, cancelled: true })}\n`);
+      if (type === "extension_ui_request" && proc) {
+        cancelDialog(proc, ev);
       } else if (type === "message_end") {
         const msg = ev.message as Record<string, unknown> | undefined;
         if (msg) {
@@ -322,21 +317,17 @@ async function main(): Promise<void> {
     Object.assign(job, { state: "running", startedAt: job.startedAt ?? ts, lastAssistantText: null, lastActivityAt: ts });
     persist();
 
-    // RpcClient.prompt throws for both explicit rejection and transport loss.
-    // Keep the response envelope: only a negative reply is safe to roll back.
-    const rpc = client as unknown as { send(cmd: RpcCommand): Promise<RpcResponse> };
     submissionState = "pending";
-    const reply = await raceStartup(rpc.send({ type: "prompt", message: init.prompt }));
-    if (reply.command !== "prompt") throw new Error("Unexpected prompt response");
+    const reply = await raceStartup(submitPrompt(client, init.prompt));
     if (finishing) return;
-    submissionState = reply.success ? "accepted" : "rejected";
-    if (!reply.success) throw new Error(reply.error || "Pi rejected prompt");
+    submissionState = reply.accepted ? "accepted" : "rejected";
+    if (!reply.accepted) throw new Error(reply.error);
     const acceptedTs = new Date().toISOString();
     Object.assign(job, { lastActivityAt: acceptedTs, lastActivity: "[prompt] submitted" });
     appendProgressLog(init.jobsDir, job.id, `[prompt] submitted (run #${job.runCount})`, acceptedTs);
     persist();
     if (earlySettlement) return finish(earlySettlement);
-    if (reply.data?.disposition === "handled") {
+    if (reply.handled) {
       appendProgressLog(init.jobsDir, job.id, "[prompt] handled immediately (no agent turn)");
       job.lastActivity = "[prompt] handled immediately";
       return finish({ state: "idle", refresh: true });
