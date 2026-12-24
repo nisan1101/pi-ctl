@@ -39,7 +39,7 @@ Jobs persist the existing `state.json`, `session.jsonl`, `progress.log`, and `ev
 | `PI_CTL_DIR` | `$XDG_CACHE_HOME/pi-ctl`, otherwise `~/.cache/pi-ctl` |
 | `PI_CTL_RUNTIME_DIR` | `$XDG_RUNTIME_DIR`, otherwise OS temp; a per-store hashed subdirectory is appended |
 | `PI_CTL_MAX_EVENT_LOG_BYTES` | `10485760` (10 MiB) per job; `0` explicitly unlimited |
-| `PI_CTL_PI_CLI` | Optional JavaScript worker entry file, not a shell shim. **Worker only:** unlike earlier releases, this override still requires a compatible Pi SDK on `PATH`. |
+| `PI_CTL_PI_CLI` | Optional JavaScript worker entry file, not a shell shim. **Worker only:** the RPC client requires a compatible Pi SDK on `PATH`. |
 | `PI_CTL_EXTENSIONS` | Unset: native Pi discovery. JSON array: disable discovery and load only those Pi extension sources, e.g. `["/absolute/tool.ts","builtin:mcp"]`. `[]` disables all extensions. Set consistently for `start` and `send`; project trust, instructions, skills and prompts still apply. |
 
 No application-specific home variable is consulted. Explicit blank/malformed overrides fail instead of falling back. Runtime directories are 0700 and sockets 0600; keep Unix socket paths short. Only raw event logs are capped, not progress/session/state files. Use identical store/runtime configuration when operating on the same jobs.
