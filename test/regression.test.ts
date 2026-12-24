@@ -65,6 +65,7 @@ describe("pi-ctl per-job detached orchestrator", () => {
     fs.mkdirSync(workDir, { recursive: true });
     env = {
       ...(process.env as Record<string, string>),
+      PATH: `${path.join(HERE, '../node_modules/.bin')}:${path.dirname(process.execPath)}`,
       PI_CTL_DIR: jobsDir,
       PI_CTL_RUNTIME_DIR: runtimeDir,
       PI_CTL_PI_CLI: FAKE_PI,

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 const fake = fileURLToPath(new URL('./fixtures/fake-pi-rpc.ts', import.meta.url));
 function cleanEnv(home: string): NodeJS.ProcessEnv {
-  const env = { ...process.env, HOME: home };
+  const env = { ...process.env, HOME: home, PATH: `${path.resolve('node_modules/.bin')}:${path.dirname(process.execPath)}` };
   for (const k of Object.keys(env)) if (k.startsWith('PI_CTL_') || k.startsWith('XDG_') || k === 'HERMES_HOME') delete env[k];
   return env;
 }
@@ -39,16 +39,36 @@ it('rejects blank explicit CLI overrides rather than silently using cwd/model/in
     }
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
-it('requires a compatible host Pi even when the client dependency is installed', t => {
+it('requires a host SDK even with a worker override, but not for inspection', t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-host-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   fs.symlinkSync(process.execPath, path.join(home, 'node'));
-  for (const incompatible of [false, true]) {
-    if (incompatible) fs.writeFileSync(path.join(home, 'pi'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-    const r = run(['start', '--cwd', home, '/offline'], { HOME: home, PATH: home });
-    assert.equal(r.status, 1, r.stdout + r.stderr);
-    assert.match(r.stderr, /host Pi.*PI_CTL_PI_CLI/i);
-  }
+  const env = { HOME: home, PATH: home, PI_CTL_PI_CLI: fake };
+  assert.equal(run(['list', '--json'], env).status, 0);
+  const missing = run(['start', '--cwd', home, '/offline'], env);
+  assert.equal(missing.status, 1, missing.stdout + missing.stderr);
+  assert.match(missing.stderr, /host Pi.*PATH/i);
+  fs.writeFileSync(path.join(home, 'pi'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const bad = run(['start', '--cwd', home, '/offline'], { HOME: home, PATH: home });
+  assert.equal(bad.status, 1, bad.stdout + bad.stderr);
+  assert.match(bad.stderr, /host Pi.*PATH/i);
+});
+
+it('rejects an incompatible first SDK before launching a worker instead of falling back', t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-sdk-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const pkg = path.join(home, 'node_modules/@earendil-works/pi-coding-agent');
+  fs.mkdirSync(pkg, { recursive: true });
+  fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({
+    name: '@earendil-works/pi-coding-agent', bin: { pi: 'cli.js' }, exports: { '.': { import: './sdk.mjs' } },
+  }));
+  fs.writeFileSync(path.join(pkg, 'cli.js'), '', { mode: 0o755 });
+  fs.symlinkSync(path.join(pkg, 'cli.js'), path.join(home, 'pi'));
+  fs.writeFileSync(path.join(pkg, 'sdk.mjs'), 'export class RpcClient { start() {} stop() {} }');
+  const env = { HOME: home, PATH: `${home}:${path.resolve('node_modules/.bin')}`, PI_CTL_PI_CLI: fake };
+  const r = run(['start', '--cwd', home, 'probe'], env);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, /incompatible host Pi.*RpcClient\.send/i);
 });
 
 it('host Pi discovers extensions by default and restricts them on both start and send', t => {
@@ -61,7 +81,7 @@ it('host Pi discovers extensions by default and restricts them on both start and
     handler: async (args, ctx) => ctx.ui.notify('commands:' + pi.getCommands().map(c => c.name).sort().join(','), 'info')
   })`);
   fs.writeFileSync(path.join(dir, 'other.ts'), `export default pi => pi.registerCommand('other', {handler: async () => {}})`);
-  const env: NodeJS.ProcessEnv = { HOME: home, PATH: `${path.dirname(process.execPath)}:${path.resolve('node_modules/.bin')}`, PI_SKIP_VERSION_CHECK: '1' };
+  const env: NodeJS.ProcessEnv = { HOME: home, PATH: `${path.resolve('node_modules/.bin')}:${path.dirname(process.execPath)}`, PI_SKIP_VERSION_CHECK: '1' };
   const call = (...args: string[]) => {
     const r = run(args, env);
     assert.equal(r.status, 0, r.stderr + r.stdout);

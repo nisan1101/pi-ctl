@@ -44,14 +44,14 @@ pi-ctl logs JOB_ID --raw --tail 10
 
 ## Storage, defaults, and failures
 
-Linux only; Node >=22.19; host Pi required on PATH (RPC client pinned to 1.10.0). One detached orchestrator and one Pi worker exist per active turn; no resident idle daemon. Job state, `session.jsonl`, `progress.log`, and `events.jsonl` persist under the job store. Use the same store/runtime configuration for all commands on a job. Existing formats are preserved; no automatic migration or cleanup.
+Linux only; Node >=22.19; `start` and `send` load the RPC client and worker from the first `pi` on `PATH`. Use a trusted installation with a compatible SDK. No private fallback. Inspection does not require Pi. One detached orchestrator and one Pi worker exist per active turn; no resident idle daemon. Job state, `session.jsonl`, `progress.log`, and `events.jsonl` persist under the job store. Use the same store/runtime configuration for all commands on a job. Existing formats are preserved; no automatic migration or cleanup.
 
 No `PI_CTL_*` configuration is required. Optional settings:
 
 - `PI_CTL_DIR`: job store; otherwise `$XDG_CACHE_HOME/pi-ctl`, then `~/.cache/pi-ctl`. No application-specific home detection.
 - `PI_CTL_RUNTIME_DIR`: runtime root; otherwise `$XDG_RUNTIME_DIR`, then OS temporary directory. A per-store hashed subdirectory is appended; directories are private (0700), sockets 0600. Keep socket paths short enough for Linux Unix sockets.
 - `PI_CTL_MAX_EVENT_LOG_BYTES`: non-negative integer bytes, default **10485760** (10 MiB); **0** explicitly unlimited. Only raw event logs are capped, not progress/session/state files. A truncation marker replaces older events when capped; if the cap is too small for a JSONL marker, raw records are discarded.
-- `PI_CTL_PI_CLI`: override host Pi discovery for other launchers by specifying the host JavaScript RPC entry file, not a shell shim. No private fallback.
+- `PI_CTL_PI_CLI`: override only the worker with a JavaScript RPC entry file, not a shell shim. This no longer bypasses SDK discovery: Pi must still be on `PATH`.
 - `PI_CTL_EXTENSIONS`: unset preserves normal discovery. A JSON array like `["/absolute/tool.ts","builtin:mcp"]` selects only those extension sources; `[]` disables all extensions. Keep the same setting on start and send.
 
 Explicit empty/malformed overrides are errors, not requests for defaults. Unusable storage, runtime sockets, or Pi startup fail nonzero with diagnostics; correct the named setting/path and retry. Detached persistence or logging failure terminates the run rather than reporting success. `wait` and `status` expose failure where durable storage permits. If the jobs disk is unusable, durable status cannot be promised: check stderr and the runtime directory's `JOB_ID.error.log` fallback. A job with a dead orchestrator is reconciled as interrupted on later inspection. Investigate before resuming; do not silently retry work that may already have side effects.

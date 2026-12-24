@@ -14,8 +14,11 @@
     "test:install": "node --test test/install.test.ts"
   },
   "dependencies": {
-    "@earendil-works/pi-coding-agent": "1.10.0",
     "commander": "15.1.0"
   },
-  "devDependencies": { "@types/node": "^22.19.0", "typescript": "~5.9.3" }
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.10.0",
+    "@types/node": "^22.19.0",
+    "typescript": "~5.9.3"
+  }
 }
